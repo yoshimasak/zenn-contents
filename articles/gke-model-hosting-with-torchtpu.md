@@ -1,10 +1,10 @@
 ---
-title: "vLLM や SGLang を使えば GKE でのモデル ホスティングは GPU と TPU でそんなに変わらない"
+title: "TorchTPU も出たし TPU を使ってモデル ホスティングしてみませんか？"
 emoji: "😺"
 type: "tech" # tech: 技術記事 / idea: アイデア
 topics: ["googlecloud", "gke", "tpu", "vllm", "sglang"]
 publication_name: "google_cloud_jp"
-published: false
+published: true
 ---
 
 [Google Cloud Japan Advent Calendar 2026](https://zenn.dev/google_cloud_jp/articles/gcj-advent-calendar-2026) の 17 日目の記事です。
@@ -27,7 +27,7 @@ JAX を使うことで高い性能を出しやすく、大規模な学習や Goo
 
 このあたりの状況を変えたのが、2026 年 10 月に OSS で公開された [TorchTPU](https://github.com/google-pytorch/torch_tpu) です。Google と Meta の PyTorch チームが共同開発しているもので、従来の PyTorch/XLA は非推奨になり、これから TPU で PyTorch を動かすときは TorchTPU が標準になっていきます。公式の背景や概要は[こちらの Google Cloud ブログ](https://cloud.google.com/blog/products/ai-machine-learning/torch-tpu-open-source-native-pytorch-on-tpu)や [PyTorch Blog](https://pytorch.org/blog/introducing-torchtpu/) にもまとまっています。
 
-TorchTPU は PyTorch 側のバックエンドとして直接組み込まれる作りになっていて、ランタイムで JAX に依存せず `torch.device("tpu")` として TPU を扱えます。普段どおり Eager 実行で手元デバッグをしつつ、速度を出したい箇所は `torch.compile` に乗せるなど、GPU と近い開発の流れが取りやすくなりました。特に今回のテーマであるモデル ホスティングでは vLLM や SGLang のような推論エンジン側が GPU と TPU の違いを吸収してくれるケースも多く、TPU 固有の最適化を自分で書かなくても普段 GPU で使っている推論エンジンのコマンドや OpenAI 互換 API がそのまま通るようになります。
+TorchTPU は PyTorch 側のバックエンドとして直接組み込まれる作りになっていて、ランタイムで JAX に依存せず `torch.device("tpu")` として TPU を扱えます。普段どおり Eager 実行で手元デバッグをしつつ、速度を出したい箇所は `torch.compile` に乗せるなど、GPU と近い開発の流れが取りやすくなりました。特に今回のテーマであるモデル ホスティングでは vLLM や SGLang のような推論エンジン側が GPU と TPU の違いを吸収してくれるケースも多く、TPU 固有の最適化を自分で書かなくても普段 GPU で使っている推論エンジンのコマンドや OpenAI 互換 API がそのまま通るようになりました。
 
 ただし、まだ発展途上の部分があるのも事実です。PyPI の `torch_tpu` パッケージ自体は現時点でまだ Beta 表記であり、CUDA を前提に書かれたサードパーティ製のカスタム カーネル (Triton や `flash-attn` など) がそのまま TPU で動くわけではありません。公式の [feature_set.md](https://github.com/google-pytorch/torch_tpu/blob/main/docs/feature_set.md) を見ると推論やファイン チューニングはすでに本番利用を想定した領域に入っていますが、すべての PyTorch 機能が完全互換というわけではありません。また、自分でモデルを書いて TPU の性能を突き詰めるような場面では、やはり `torch.compile` や固定シェイプなど TPU ならではの実装が必要な場合もあるのでこの点はご留意ください。
 
@@ -139,7 +139,7 @@ Hugging Face のトークンが必要なモデルを使う場合は、GPU でも
 
 `vllm serve` のコマンドや OpenAI 互換 API の呼び出し方、Service などの定義は GPU でも TPU でもそのまま使い回せます。
 
-ひとつだけ最初は少し戸惑いやすいのが TPU の物理チップ数と TensorCore 数の数え方です。上の例で使った Ironwood (TPU7x) の `tpu7x-standard-4t` は 1 物理チップに 2 つの TensorCore が載っているため、`google.com/tpu: "4"` と書いても論理デバイス数は 8 になり、`--tensor-parallel-size=8` を指定できます。一方、もし TPU v6e (Trillium) を使う場合は 1 チップ = 1 TensorCore なので、`google.com/tpu: "4"` (`tpu-v6e-slice` / `2x2`) に対して `--tensor-parallel-size=4` になります。GPU のようにチップの枚数がそのまま Tensor Parallel の数と一致するわけではないのでご注意ください。
+ひとつだけ最初は少し戸惑いやすいのが TPU の物理チップ数と TensorCore 数の数え方です。上の例で使った Ironwood (TPU v7x) の `tpu7x-standard-4t` は 1 物理チップに 2 つの TensorCore が載っているため、`google.com/tpu: "4"` と書いても論理デバイス数は 8 になり、`--tensor-parallel-size=8` を指定できます。一方、もし TPU v6e (Trillium) を使う場合は 1 チップ = 1 TensorCore なので、`google.com/tpu: "4"` (`tpu-v6e-slice` / `2x2`) に対して `--tensor-parallel-size=4` になります。GPU のようにチップの枚数がそのまま Tensor Parallel の数と一致するわけではないのでご注意ください。
 
 ## SGLang を使う場合
 
@@ -173,9 +173,9 @@ Hugging Face のトークンが必要なモデルを使う場合は、GPU でも
 
 初回起動のときは XLA コンパイルの待ち時間に少し注意が必要です。TPU ではモデルの重みを読み込んだあとにグラフのコンパイルが走るため、リクエストを受け付けられるようになるまで数分かかります。GPU の感覚のまま `startupProbe` や `readinessProbe` のタイムアウトを短くしていると起動途中で Pod が落ち続けることがあるため、猶予時間は長めに取っておくのがおすすめです。繰り返し起動する環境では、vLLM-TorchTPU の[コンパイル キャッシュ](https://docs.vllm.ai/projects/vllm-torchtpu/en/latest/user_guide/compilation_cache/)を永続ストレージに逃がしておく運用も有効です。
 
-また、TorchTPU 本体 (`torch_tpu`) は TPU v5e / v5p / v6e / v7x に対応していますが、推論エンジン側のサポート バージョンはそれぞれ少し異なります。たとえば vLLM-TorchTPU は v7x を推奨しつつも v6e にも対応していますが、SGLang-TorchTPU は現時点で v7x が対象です。TPU v6e で SGLang を使いたい場合やモデルごとの対応状況によっては JAX バックエンド (vllm-jax や SGLang-JAX) の検討が必要な場合がございます。
+また、TorchTPU 本体 (`torch_tpu`) は TPU v5e / v5p / v6e / v7x に対応していますが、推論エンジン側のサポート バージョンはそれぞれ少し異なります。たとえば vLLM-TorchTPU は v7x を推奨しつつも v6e にも対応していますが、SGLang-TorchTPU は現時点で v7x が対象です。TPU v6e で SGLang を使いたい場合やモデルごとの対応状況によっては JAX バックエンド (vllm-jax や SGLang-JAX) の検討が必要な場合があります。
 
-最後に、モデルが大きくなって単一ホストに収まらない場合は通常の Deployment ではなく LeaderWorkerSet や JobSet、Ray といったマルチホスト向けの構成に切り替える必要があります。(マルチノードの GPU 推論でも似た話にはなりますが、TPU ではスライス全体のトポロジー指定とセットで扱う点が少し異なります。)
+最後に、モデルが大きくなって単一ホストに収まらない場合は通常の Deployment ではなく LeaderWorkerSet や JobSet、Ray といったマルチホスト向けの構成に切り替える必要があります (マルチノードの GPU 推論でも似た話にはなりますが、TPU ではスライス全体のトポロジー指定とセットで扱う点が少し異なります)。
 
 # まとめ
 
